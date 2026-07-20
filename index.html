@@ -1,0 +1,422 @@
+<script>
+        let imagesList = [];
+        let musicUrls = [];
+        let usedIndexes = [];
+        let currentIndex = -1;
+        let score = 0;
+        let timePerImage = 30;
+        let timeLeft = 0;
+        let timerInterval = null;
+        let isPaused = false;
+        let currentScreen = 'menu';
+
+        // Variables de Web Audio para normalización de volumen
+        let audioCtx = null;
+        let gainNode = null;
+        let currentAudio = null;
+        const CONFIG_VOLUMEN = 0.4; // Nivel base unificado
+
+        // Variables para soporte de Mando Xbox One
+        let gamepadConnected = false;
+        let buttonStates = {}; // Rastrea el estado anterior de los botones para evitar pulsaciones repetidas
+        let gamepadInterval = null;
+
+        const zipInput = document.getElementById('zip-input');
+        const fileCountDisplay = document.getElementById('file-count');
+        const currentImg = document.getElementById('current-img');
+        const imageNameDiv = document.getElementById('image-name');
+        const scoreDisplay = document.getElementById('score-display');
+        const timerDisplay = document.getElementById('timer-display');
+        const finalScoreText = document.getElementById('final-score');
+        const countdownOverlay = document.getElementById('countdown-overlay');
+
+        // LECTURA DIRECTA DEL ARCHIVO .ZIP
+        zipInput.addEventListener('change', async (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            fileCountDisplay.innerText = "Procesando archivo ZIP...";
+            imagesList = [];
+            musicUrls = [];
+
+            try {
+                const zip = await JSZip.loadAsync(file);
+                const promises = [];
+
+                zip.forEach((relativePath, zipEntry) => {
+                    if (zipEntry.dir) return;
+
+                    const lowerPath = relativePath.toLowerCase();
+                    
+                    if (lowerPath.includes('fotos/') && (lowerPath.endsWith('.png') || lowerPath.endsWith('.jpg') || lowerPath.endsWith('.jpeg') || lowerPath.endsWith('.bmp'))) {
+                        const filename = relativePath.split('/').pop();
+                        const p = zipEntry.async('blob').then(blob => {
+                            imagesList.push({
+                                name: formatFileName(filename),
+                                url: URL.createObjectURL(blob)
+                            });
+                        });
+                        promises.push(p);
+                    }
+                    else if (lowerPath.includes('musica/') && (lowerPath.endsWith('.mp3') || lowerPath.endsWith('.wav') || lowerPath.endsWith('.ogg'))) {
+                        const p = zipEntry.async('blob').then(blob => {
+                            musicUrls.push(URL.createObjectURL(blob));
+                        });
+                        promises.push(p);
+                    }
+                });
+
+                await Promise.all(promises);
+                fileCountDisplay.innerText = `¡Listo! Se cargaron ${imagesList.length} imágenes y ${musicUrls.length} canciones desde el ZIP.`;
+
+            } catch (err) {
+                console.error(err);
+                fileCountDisplay.innerText = "Error al abrir el archivo .ZIP. Asegúrate de que no esté dañado.";
+            }
+        });
+
+        function formatFileName(filename) {
+            let nameWithoutExtension = filename.substring(0, filename.lastIndexOf('.')) || filename;
+            return nameWithoutExtension.replace(/_/g, ' ').toUpperCase();
+        }
+
+        function setPresetTime(seconds) {
+            timePerImage = seconds;
+            triggerCountdown();
+        }
+
+        function setCustomTime() {
+            const custom = parseInt(document.getElementById('custom-time').value);
+            if (custom > 0) {
+                timePerImage = custom;
+                triggerCountdown();
+            } else {
+                alert("Por favor ingresa un tiempo válido mayor a 0.");
+            }
+        }
+
+        function changeScreen(screenName) {
+            document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
+            document.getElementById(`${screenName}-screen`).classList.add('active');
+            currentScreen = screenName;
+            
+            if(screenName !== 'game') {
+                document.body.style.background = "";
+                document.body.className = "bg-default";
+            }
+        }
+
+        function triggerCountdown() {
+            if (imagesList.length === 0) {
+                alert("Por favor, selecciona primero un archivo .ZIP válido con imágenes.");
+                return;
+            }
+            changeScreen('game');
+            countdownOverlay.style.display = 'flex';
+            
+            initAudioEngine();
+
+            let count = 3;
+            countdownOverlay.innerText = count;
+
+            let interval = setInterval(() => {
+                count--;
+                if (count === 0) {
+                    countdownOverlay.innerText = "¡YA!";
+                } else if (count < 0) {
+                    clearInterval(interval);
+                    countdownOverlay.style.display = 'none';
+                    startGame();
+                } else {
+                    countdownOverlay.innerText = count;
+                }
+            }, 1000);
+        }
+
+        function initAudioEngine() {
+            if (!audioCtx) {
+                audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+                gainNode = audioCtx.createGain();
+                gainNode.gain.setValueAtTime(CONFIG_VOLUMEN, audioCtx.currentTime);
+                gainNode.connect(audioCtx.destination);
+            }
+            playRandomTrack();
+        }
+
+        function playRandomTrack() {
+            if (musicUrls.length === 0) return;
+            if (currentAudio) currentAudio.pause();
+
+            gainNode.gain.setValueAtTime(CONFIG_VOLUMEN, audioCtx.currentTime);
+
+            const randomTrack = musicUrls[Math.floor(Math.random() * musicUrls.length)];
+            currentAudio = new Audio(randomTrack);
+            currentAudio.loop = true;
+            currentAudio.crossOrigin = "anonymous";
+
+            let source = audioCtx.createMediaElementSource(currentAudio);
+            source.connect(gainNode);
+            currentAudio.play().catch(e => console.log("Permiso de audio requerido"));
+        }
+
+        function generarAplausos() {
+            if (!audioCtx) return;
+            
+            const duracion = 4; 
+            const bufferSize = audioCtx.sampleRate * duracion;
+            const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+            const data = buffer.getChannelData(0);
+            
+            for (let i = 0; i < bufferSize; i++) {
+                data[i] = Math.random() * 2 - 1;
+            }
+            
+            const ruidoNode = audioCtx.createBufferSource();
+            ruidoNode.buffer = buffer;
+            
+            const filtro = audioCtx.createBiquadFilter();
+            filtro.type = 'bandpass';
+            filtro.frequency.value = 1000;
+            filtro.Q.value = 1.5;
+            
+            const aplausosGain = audioCtx.createGain();
+            aplausosGain.gain.setValueAtTime(0, audioCtx.currentTime);
+            aplausosGain.gain.linearRampToValueAtTime(0.6, audioCtx.currentTime + 0.3); 
+            aplausosGain.gain.setValueAtTime(0.6, audioCtx.currentTime + 2.5);
+            aplausosGain.gain.linearRampToValueAtTime(0, audioCtx.currentTime + duracion); 
+            
+            ruidoNode.connect(filtro);
+            filtro.connect(aplausosGain);
+            aplausosGain.connect(audioCtx.destination);
+            
+            ruidoNode.start();
+            ruidoNode.stop(audioCtx.currentTime + duracion);
+        }
+
+        function startGame() {
+            score = 0;
+            usedIndexes = [];
+            currentIndex = -1;
+            isPaused = false;
+            document.getElementById('game-screen').classList.remove('paused');
+            scoreDisplay.innerText = `Puntos: ${score}`;
+
+            timeLeft = timePerImage;
+            timerDisplay.innerText = `Tiempo: ${timeLeft}s`;
+            
+            clearInterval(timerInterval);
+            timerInterval = setInterval(() => {
+                if (!isPaused) {
+                    timeLeft--;
+                    timerDisplay.innerText = `Tiempo: ${timeLeft}s`;
+                    if (timeLeft <= 0) {
+                        endGame();
+                    }
+                }
+            }, 1000);
+
+            nextImage();
+        }
+
+        function nextImage() {
+            if (usedIndexes.length === imagesList.length) {
+                endGame();
+                return;
+            }
+
+            let availableIndexes = imagesList
+                .map((img, idx) => idx)
+                .filter(idx => !usedIndexes.includes(idx));
+
+            let selectedIndex = availableIndexes[Math.floor(Math.random() * availableIndexes.length)];
+
+            usedIndexes.push(selectedIndex);
+            currentIndex = selectedIndex;
+
+            const item = imagesList[currentIndex];
+            currentImg.src = item.url;
+            imageNameDiv.innerText = item.name;
+
+            generateDynamicGradient();
+        }
+
+        function generateDynamicGradient() {
+            let hash = 0;
+            for (let i = 0; i < imagesList[currentIndex].name.length; i++) {
+                hash = imagesList[currentIndex].name.charCodeAt(i) + ((hash << 5) - hash);
+            }
+            const h1 = Math.abs(hash % 360);
+            const h2 = (h1 + 40) % 360;
+            document.body.style.background = `linear-gradient(135deg, hsl(${h1}, 45%, 25%), hsl(${h2}, 50%, 15%))`;
+        }
+
+        function launchCelebrationConfetti() {
+            const duration = 3 * 1000;
+            const end = Date.now() + duration;
+
+            (function frame() {
+                confetti({ particleCount: 3, angle: 60, spread: 55, origin: { x: 0, y: 0.8 } });
+                confetti({ particleCount: 3, angle: 120, spread: 55, origin: { x: 1, y: 0.8 } });
+                if (Date.now() < end) { requestAnimationFrame(frame); }
+            }());
+        }
+
+        function endGame() {
+            clearInterval(timerInterval);
+            
+            if (audioCtx && gainNode && currentAudio) {
+                const tiempoActual = audioCtx.currentTime;
+                gainNode.gain.setValueAtTime(gainNode.gain.value, tiempoActual);
+                gainNode.gain.linearRampToValueAtTime(0, tiempoActual + 4.0);
+                
+                setTimeout(() => {
+                    if(currentScreen === 'end' || currentScreen === 'menu') {
+                        currentAudio.pause();
+                    }
+                }, 4000);
+            } else if (currentAudio) {
+                currentAudio.pause();
+            }
+
+            generarAplausos();
+
+            finalScoreText.innerText = `Puntuación: ${score}`;
+            changeScreen('end');
+            launchCelebrationConfetti();
+        }
+
+        // --- MANEJO DE CONTROLES POR TECLADO ---
+        function handleActionUp() {
+            score++;
+            scoreDisplay.innerText = `Puntos: ${score}`;
+            nextImage();
+        }
+
+        function handleActionDown() {
+            nextImage();
+        }
+
+        function handleActionTogglePause() {
+            isPaused = !isPaused;
+            if (isPaused) {
+                document.getElementById('game-screen').classList.add('paused');
+                if (currentAudio) currentAudio.pause();
+            } else {
+                document.getElementById('game-screen').classList.remove('paused');
+                if (currentAudio) currentAudio.play();
+            }
+        }
+
+        // Modificado para evitar loops infinitos si se presiona A repetidamente en menús
+        function handleActionReset() {
+            if (currentAudio) currentAudio.pause();
+            changeScreen('menu');
+        }
+
+        window.addEventListener('keydown', (e) => {
+            if (currentScreen === 'game' && countdownOverlay.style.display !== 'flex') {
+                if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    handleActionUp();
+                } else if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    handleActionDown();
+                } else if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleActionTogglePause();
+                } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    clearInterval(timerInterval);
+                    handleActionReset();
+                }
+            } else if (currentScreen === 'end') {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleActionReset();
+                }
+            }
+        });
+
+        // --- DETECCIÓN E INTEGRACIÓN DE MANDO (CORREGIDO PARA EVITAR RESTRICCIONES DE NAVEGADOR) ---
+        window.addEventListener("gamepadconnected", (e) => {
+            console.log(`Mando conectado: ${e.gamepad.id}`);
+            gamepadConnected = true;
+        });
+
+        window.addEventListener("gamepaddisconnected", (e) => {
+            console.log("Mando desconectado");
+            gamepadConnected = false;
+        });
+
+        function updateGamepadLoop() {
+            // Buscamos activamente el listado de mandos en cada iteración del bucle
+            const gamepads = navigator.getGamepads ? navigator.getGamepads() : [];
+            
+            // Forzar detección si el navegador no disparó el evento connected inicialmente
+            let gp = null;
+            for (let i = 0; i < gamepads.length; i++) {
+                if (gamepads[i]) {
+                    gp = gamepads[i];
+                    gamepadConnected = true;
+                    break;
+                }
+            }
+
+            if (gp) {
+                // Mapeo Estándar de Xbox One
+                const btnA = gp.buttons[0]?.pressed;
+                const btnB = gp.buttons[1]?.pressed;
+                const btnStart = gp.buttons[9]?.pressed;
+                const dPadUp = gp.buttons[12]?.pressed;
+                const dPadDown = gp.buttons[13]?.pressed;
+
+                if (currentScreen === 'game' && countdownOverlay.style.display !== 'flex') {
+                    // Acción para Puntuar (D-Pad Arriba o Botón A)
+                    if ((dPadUp || btnA) && !buttonStates['up']) {
+                        handleActionUp();
+                        buttonStates['up'] = true;
+                    } else if (!dPadUp && !btnA) {
+                        buttonStates['up'] = false;
+                    }
+
+                    // Acción para Saltar Imagen (D-Pad Abajo o Botón B)
+                    if ((dPadDown || btnB) && !buttonStates['down']) {
+                        handleActionDown();
+                        buttonStates['down'] = true;
+                    } else if (!dPadDown && !btnB) {
+                        buttonStates['down'] = false;
+                    }
+
+                    // Pausa (Botón Start)
+                    if (btnStart && !buttonStates['start']) {
+                        handleActionTogglePause();
+                        buttonStates['start'] = true;
+                    } else if (!btnStart) {
+                        buttonStates['start'] = false;
+                    }
+                } 
+                else if (currentScreen === 'end') {
+                    // Regresar al menú desde pantalla final (Botón A o Start)
+                    if ((btnA || btnStart) && !buttonStates['reset']) {
+                        buttonStates['reset'] = true;
+                        handleActionReset();
+                    } else if (!btnA && !btnStart) {
+                        buttonStates['reset'] = false;
+                    }
+                }
+                else if (currentScreen === 'menu') {
+                    // Limpiar flags en el menú para prevenir saltos accidentales de pantalla
+                    buttonStates['reset'] = false;
+                    buttonStates['up'] = false;
+                    buttonStates['down'] = false;
+                    buttonStates['start'] = false;
+                }
+            }
+
+            requestAnimationFrame(updateGamepadLoop);
+        }
+
+        // Arrancamos el bucle inmediatamente. Si el mando está conectado de antemano,
+        // se activará en cuanto toques cualquier botón del control.
+        requestAnimationFrame(updateGamepadLoop);
+    </script>
